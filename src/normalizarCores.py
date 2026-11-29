@@ -1,15 +1,21 @@
 from pathlib import Path
+BASE_DIR = Path(__file__).resolve().parent
 
 import numpy as np
 import pandas as pd
 from PIL import Image
 
-IMAGES_DIR = Path("imagens")
+IMAGES_DIR = BASE_DIR / "imagens"
 MANIFESTS_DIR = Path("manifests")
 RESULTS_DIR = Path("resultados")
 
 # a referência precisa ser uma imagem do conjunto de treino (train.csv)
-REFERENCE_PATH = IMAGES_DIR / "NCT-CRC-HE-100K-NONORM/NORM/NORM-AAAWMSFI.tif"
+REFERENCE_PATH = (
+    IMAGES_DIR
+    / "NCT-CRC-HE-100K-NONORM"
+    / "NORM"
+    / "NORM-AAAWMSFI.tif"
+)
 
 def calcularEstatisticas(imagem):
     pixels = np.asarray(imagem, dtype=np.float32)
