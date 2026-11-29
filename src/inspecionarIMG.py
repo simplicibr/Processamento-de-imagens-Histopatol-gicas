@@ -1,10 +1,12 @@
 import csv
 from pathlib import Path
+
+import pandas as pd
 from PIL import Image
 
-DATA_DIR = Path("data")
+IMAGES_DIR = Path("imagens")
 
-EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+MANIFESTS_DIR = Path("manifests")
 
 RESULTS_DIR = Path("resultados")
 
@@ -13,21 +15,29 @@ MANIFEST_PATH = RESULTS_DIR / "manifesto.csv"
 def main():
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
-    images = [
-        path
-        for path in DATA_DIR.rglob("*")
-        if path.is_file() and path.suffix.lower() in EXTENSIONS
-    ]
+    treino = pd.read_csv(MANIFESTS_DIR / "train.csv")
+    validacao = pd.read_csv(MANIFESTS_DIR / "validation.csv")
 
-    print(f"Imagens encontradas: {len(images)}")
+    # as imagens do treino não podem aparecer na validação
+    repetidas = set(treino["image_id"]) & set(validacao["image_id"])
+    print(f"image_id presentes em treino e validação: {len(repetidas)}")
+
+    imagens = pd.concat([treino, validacao], ignore_index=True)
+
+    print(f"Imagens listadas nos manifestos: {len(imagens)}")
 
     rows = []
 
-    for path in sorted(images):
+    for _, linha in imagens.iterrows():
+        path = IMAGES_DIR / linha["image_path"]
+
         row = {
+            "image_id": linha["image_id"],
             "arquivo": path.name,
             "caminho": path.as_posix(),
-            "tamanho_bytes": path.stat().st_size,
+            "label": linha["label"],
+            "split": linha["split"],
+            "tamanho_bytes": "",
             "largura": "",
             "altura": "",
             "formato": "",
@@ -36,6 +46,8 @@ def main():
         }
 
         try:
+            row["tamanho_bytes"] = path.stat().st_size
+
             with Image.open(path) as image:
                 image.verify()
             with Image.open(path) as image:
@@ -52,8 +64,8 @@ def main():
 
     with MANIFEST_PATH.open("w", newline="", encoding="utf-8") as file:
         fieldnames = [
-            "arquivo", "caminho", "tamanho_bytes", "largura", "altura",
-            "formato", "modo_cor", "valida"
+            "image_id", "arquivo", "caminho", "label", "split",
+            "tamanho_bytes", "largura", "altura", "formato", "modo_cor", "valida"
         ]
 
         writer = csv.DictWriter(file, fieldnames=fieldnames)

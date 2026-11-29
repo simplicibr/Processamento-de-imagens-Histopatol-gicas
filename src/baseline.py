@@ -1,6 +1,9 @@
+import io
 import json
+import os
 import platform
 import random
+import sys
 import time
 from pathlib import Path
 
@@ -8,20 +11,21 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import sklearn
-from PIL import Image
+from PIL import Image, ImageFilter
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import classification_report, confusion_matrix, ConfusionMatrixDisplay
+from sklearn.metrics import classification_report, confusion_matrix, ConfusionMatrixDisplay, f1_score
 
-from normalizarCores import calcularEstatisticas, normalizarCores
+from normalizarCores import calcularEstatisticas, normalizarCores, IMAGES_DIR, REFERENCE_PATH
 
-DATA_DIR = Path("data")
+MANIFESTS_DIR = Path("manifests")
 RESULTS_DIR = Path("resultados")
-PARTICOES_PATH = DATA_DIR / "particoes.csv"
-REFERENCE_PATH = DATA_DIR / "paciente1.png"
 
-TAMANHO = (128, 128)
 SEED = 42
-NORMALIZAR = False
+# rode com:  python baseline.py --normalizar  para ligar a normalização de cor
+NORMALIZAR = "--normalizar" in sys.argv
+
+# cada configuração salva seus resultados em uma pasta própria
+SAIDA_DIR = RESULTS_DIR / ("normalizado" if NORMALIZAR else "baseline")
 
 def extrairFeatures(imagem):
     rgb = np.asarray(imagem, dtype=np.float32)
@@ -39,76 +43,151 @@ def extrairFeatures(imagem):
 
     return features
 
-def carregarImagem(caminho, estatisticasRef):
-    with Image.open(caminho) as imagem:
+def lerParametros(texto):
+    # exemplo: "brightness=0.15;contrast=1.20"
+    parametros = {}
+
+    for item in texto.split(";"):
+        nome, valor = item.split("=")
+        parametros[nome] = float(valor)
+
+    return parametros
+
+def aplicarPerturbacao(imagem, tipo, parametros, seed):
+    valores = lerParametros(parametros)
+
+    if tipo == "brightness_contrast":
+        pixels = np.asarray(imagem, dtype=np.float32) / 255
+        pixels = (pixels - 0.5) * valores["contrast"] + 0.5 + valores["brightness"]
+        pixels = np.clip(pixels, 0, 1) * 255
+        return Image.fromarray(pixels.astype(np.uint8))
+
+    if tipo == "jpeg":
+        buffer = io.BytesIO()
+        imagem.save(buffer, format="JPEG", quality=int(valores["quality"]))
+        buffer.seek(0)
+        return Image.open(buffer).convert("RGB")
+
+    if tipo == "gaussian_blur":
+        return imagem.filter(ImageFilter.GaussianBlur(radius=valores["sigma"]))
+
+    if tipo == "gaussian_noise":
+        gerador = np.random.default_rng(int(seed))
+        pixels = np.asarray(imagem, dtype=np.float32)
+        ruido = gerador.normal(0, valores["stddev"], pixels.shape)
+        pixels = np.clip(pixels + ruido, 0, 255)
+        return Image.fromarray(pixels.astype(np.uint8))
+
+    raise ValueError(f"Perturbação desconhecida: {tipo}")
+
+def carregarImagem(linha, estatisticasRef):
+    with Image.open(IMAGES_DIR / linha["image_path"]) as imagem:
         imagem = imagem.convert("RGB")
+
+    if linha["perturbation"] != "none":
+        imagem = aplicarPerturbacao(
+            imagem, linha["perturbation"], linha["parameters"], linha["seed"]
+        )
 
     if estatisticasRef is not None:
         imagem = normalizarCores(imagem, *estatisticasRef)
 
-    return imagem.resize(TAMANHO)
+    return imagem
 
-def calcularFeatures(particao, estatisticasRef):
+def calcularFeatures(manifesto, estatisticasRef):
+    print(f"Calculando features de {len(manifesto)} imagens...")
+
     features = []
-    imagens = []
 
-    for caminho in particao["caminho"]:
-        imagem = carregarImagem(caminho, estatisticasRef)
+    for _, linha in manifesto.iterrows():
+        imagem = carregarImagem(linha, estatisticasRef)
         features.append(extrairFeatures(imagem))
-        imagens.append(imagem)
 
-    return np.array(features), imagens
+    return np.array(features)
 
-def salvarMatriz(yReal, yPred, classes):
+def predizer(modelo, x):
+    probabilidades = modelo.predict_proba(x)
+
+    yPred = modelo.classes_[probabilidades.argmax(axis=1)]
+    confianca = probabilidades.max(axis=1)
+
+    return yPred, confianca
+
+def salvarPredicoes(manifesto, yPred, confianca, nomeArquivo):
+    predicoes = pd.DataFrame({
+        "image_id": manifesto["image_id"],
+        "predicted_label": yPred,
+        "confidence": confianca.round(6),
+    })
+
+    predicoes.to_csv(SAIDA_DIR / nomeArquivo, index=False)
+
+def salvarMatriz(yReal, yPred, classes, nome):
     matriz = confusion_matrix(yReal, yPred, labels=classes)
 
     pd.DataFrame(matriz, index=classes, columns=classes).to_csv(
-        RESULTS_DIR / "matriz_confusao.csv"
+        SAIDA_DIR / f"matriz_confusao_{nome}.csv"
     )
 
-    ConfusionMatrixDisplay(matriz, display_labels=classes).plot(cmap="Blues")
-    plt.title("Matriz de confusão (teste)")
+    fig, ax = plt.subplots(figsize=(8, 7))
+    ConfusionMatrixDisplay(matriz, display_labels=classes).plot(cmap="Blues", ax=ax)
+    ax.set_title(f"Matriz de confusão ({nome})")
     plt.tight_layout()
-    plt.savefig(RESULTS_DIR / "matriz_confusao.png")
+    plt.savefig(SAIDA_DIR / f"matriz_confusao_{nome}.png")
     plt.close()
 
-def salvarErros(teste, yPred, imagens):
-    erros = teste.assign(predito=yPred)
-    erros = erros[erros["classe"] != erros["predito"]]
-    erros.to_csv(RESULTS_DIR / "erros_teste.csv", index=False)
+def salvarExemplos(manifesto, yPred, estatisticasRef, nome):
+    manifesto = manifesto.assign(predito=yPred)
+    erros = manifesto[manifesto["label"] != manifesto["predito"]]
+    acertos = manifesto[manifesto["label"] == manifesto["predito"]]
 
-    print(f"Erros no teste: {len(erros)}")
+    erros.to_csv(SAIDA_DIR / f"erros_{nome}.csv", index=False)
 
-    indices = list(erros.index[:8])
+    print(f"Erros em {nome}: {len(erros)}")
 
-    if not indices:
-        return
+    quantidade = 6
 
-    fig, eixos = plt.subplots(1, len(indices), figsize=(3 * len(indices), 3), squeeze=False)
+    grupos = [
+        ("Erro", erros.sample(min(len(erros), quantidade), random_state=SEED)),
+        ("Acerto", acertos.sample(min(len(acertos), quantidade), random_state=SEED)),
+    ]
 
-    for ax, indice in zip(eixos[0], indices):
-        ax.imshow(imagens[indice])
-        ax.set_title(f"real: {teste.loc[indice, 'classe']}\npred: {yPred[indice]}")
+    fig, eixos = plt.subplots(2, quantidade, figsize=(3 * quantidade, 6.5), squeeze=False)
+
+    for ax in eixos.ravel():
         ax.axis("off")
 
+    for linhaEixos, (titulo, grupo) in zip(eixos, grupos):
+        for ax, (_, linha) in zip(linhaEixos, grupo.iterrows()):
+            ax.imshow(carregarImagem(linha, estatisticasRef))
+            ax.set_title(
+                f"{titulo}\nreal: {linha['label']} | pred: {linha['predito']}\n{linha['perturbation']}",
+                fontsize=8,
+            )
+
     plt.tight_layout()
-    plt.savefig(RESULTS_DIR / "erros_teste.png")
+    plt.savefig(SAIDA_DIR / f"exemplos_{nome}.png")
     plt.close()
 
 def main():
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    SAIDA_DIR.mkdir(parents=True, exist_ok=True)
 
     random.seed(SEED)
     np.random.seed(SEED)
 
-    particoes = pd.read_csv(PARTICOES_PATH)
-    classes = sorted(particoes["classe"].unique())
+    treino = pd.read_csv(MANIFESTS_DIR / "train.csv")
+    validacao = pd.read_csv(MANIFESTS_DIR / "validation.csv")
+    robustez = pd.read_csv(MANIFESTS_DIR / "robustness.csv")
 
-    treino = particoes[particoes["split"] == "train"].reset_index(drop=True)
-    validacao = particoes[particoes["split"] == "val"].reset_index(drop=True)
-    teste = particoes[particoes["split"] == "test"].reset_index(drop=True)
+    # a robustez usa as imagens da validação, com a perturbação indicada no manifesto
+    robustez = robustez.rename(columns={"source_image_path": "image_path"})
+    treino["perturbation"] = "none"
+    validacao["perturbation"] = "none"
 
-    print(f"Treino: {len(treino)} | Validação: {len(validacao)} | Teste: {len(teste)}")
+    classes = sorted(treino["label"].unique())
+
+    print(f"Treino: {len(treino)} | Validação: {len(validacao)} | Robustez: {len(robustez)}")
+    print(f"Normalizar cores: {NORMALIZAR}")
 
     estatisticasRef = None
 
@@ -117,10 +196,8 @@ def main():
             estatisticasRef = calcularEstatisticas(imagem.convert("RGB"))
 
     inicio = time.perf_counter()
-    xTreino, _ = calcularFeatures(treino, estatisticasRef)
-    xValidacao, _ = calcularFeatures(validacao, estatisticasRef)
-    xTeste, imagensTeste = calcularFeatures(teste, estatisticasRef)
-    tempoFeatures = time.perf_counter() - inicio
+    xTreino = calcularFeatures(treino, estatisticasRef)
+    tempoFeaturesTreino = time.perf_counter() - inicio
 
     modelo = RandomForestClassifier(
         n_estimators=300,
@@ -130,40 +207,78 @@ def main():
     )
 
     inicio = time.perf_counter()
-    modelo.fit(xTreino, treino["classe"])
+    modelo.fit(xTreino, treino["label"])
     tempoTreino = time.perf_counter() - inicio
 
+    inicio = time.perf_counter()
+    xValidacao = calcularFeatures(validacao, estatisticasRef)
+    yValidacao, confValidacao = predizer(modelo, xValidacao)
+    tempoValidacao = time.perf_counter() - inicio
+
     print("\n=== Validação ===")
-    yValidacao = modelo.predict(xValidacao)
-    print(classification_report(validacao["classe"], yValidacao, labels=classes, zero_division=0))
+    print(classification_report(validacao["label"], yValidacao, labels=classes, zero_division=0))
 
     inicio = time.perf_counter()
-    yTeste = modelo.predict(xTeste)
-    tempoInferencia = time.perf_counter() - inicio
+    xRobustez = calcularFeatures(robustez, estatisticasRef)
+    yRobustez, confRobustez = predizer(modelo, xRobustez)
+    tempoRobustez = time.perf_counter() - inicio
 
-    print("=== Teste ===")
-    print(classification_report(teste["classe"], yTeste, labels=classes, zero_division=0))
+    print("=== Robustez ===")
+    print(classification_report(robustez["label"], yRobustez, labels=classes, zero_division=0))
 
-    metricas = classification_report(
-        teste["classe"], yTeste, labels=classes, output_dict=True, zero_division=0
-    )
+    f1Validacao = f1_score(validacao["label"], yValidacao, labels=classes, average="macro", zero_division=0)
+    f1Robustez = f1_score(robustez["label"], yRobustez, labels=classes, average="macro", zero_division=0)
 
-    with (RESULTS_DIR / "metricas_teste.json").open("w", encoding="utf-8") as file:
+    print(f"F1-macro validação: {f1Validacao:.4f}")
+    print(f"F1-macro robustez: {f1Robustez:.4f}")
+    print(f"Queda de F1-macro: {f1Validacao - f1Robustez:.4f}")
+
+    f1PorPerturbacao = {}
+
+    for tipo in sorted(robustez["perturbation"].unique()):
+        mascara = (robustez["perturbation"] == tipo).values
+
+        f1PorPerturbacao[tipo] = float(f1_score(
+            robustez["label"][mascara], yRobustez[mascara],
+            labels=classes, average="macro", zero_division=0
+        ))
+
+        print(f"F1-macro em {tipo}: {f1PorPerturbacao[tipo]:.4f}")
+
+    salvarPredicoes(validacao, yValidacao, confValidacao, "predictions_validation.csv")
+    salvarPredicoes(robustez, yRobustez, confRobustez, "predictions_robustness.csv")
+
+    metricas = {
+        "f1_macro_validacao": float(f1Validacao),
+        "f1_macro_robustez": float(f1Robustez),
+        "queda_f1_macro": float(f1Validacao - f1Robustez),
+        "f1_macro_por_perturbacao": f1PorPerturbacao,
+        "validacao": classification_report(
+            validacao["label"], yValidacao, labels=classes, output_dict=True, zero_division=0
+        ),
+        "robustez": classification_report(
+            robustez["label"], yRobustez, labels=classes, output_dict=True, zero_division=0
+        ),
+    }
+
+    with (SAIDA_DIR / "metricas.json").open("w", encoding="utf-8") as file:
         json.dump(metricas, file, indent=2, ensure_ascii=False)
 
-    salvarMatriz(teste["classe"], yTeste, classes)
-    salvarErros(teste, yTeste, imagensTeste)
+    salvarMatriz(validacao["label"], yValidacao, classes, "validacao")
+    salvarMatriz(robustez["label"], yRobustez, classes, "robustez")
+
+    salvarExemplos(validacao, yValidacao, estatisticasRef, "validacao")
+    salvarExemplos(robustez, yRobustez, estatisticasRef, "robustez")
 
     registro = {
         "seed": SEED,
         "normalizar_cores": NORMALIZAR,
         "imagem_referencia": str(REFERENCE_PATH) if NORMALIZAR else None,
-        "tamanho_imagem": TAMANHO,
         "modelo": str(modelo),
         "quantidade": {
             "treino": len(treino),
             "validacao": len(validacao),
-            "teste": len(teste),
+            "robustez": len(robustez),
         },
         "versoes": {
             "python": platform.python_version(),
@@ -172,17 +287,23 @@ def main():
             "scikit-learn": sklearn.__version__,
             "pillow": Image.__version__,
         },
+        "hardware": {
+            "sistema": platform.platform(),
+            "nucleos_cpu": os.cpu_count(),
+            "gpu": False,
+        },
         "custo": {
-            "tempo_features_s": round(tempoFeatures, 2),
+            "tempo_features_treino_s": round(tempoFeaturesTreino, 2),
             "tempo_treino_s": round(tempoTreino, 2),
-            "tempo_inferencia_s": round(tempoInferencia, 4),
+            "tempo_inferencia_validacao_s": round(tempoValidacao, 2),
+            "tempo_inferencia_robustez_s": round(tempoRobustez, 2),
         },
     }
 
-    with (RESULTS_DIR / "registro_execucao.json").open("w", encoding="utf-8") as file:
+    with (SAIDA_DIR / "registro_execucao.json").open("w", encoding="utf-8") as file:
         json.dump(registro, file, indent=2, ensure_ascii=False)
 
-    print(f"\nResultados salvos em: {RESULTS_DIR}")
+    print(f"\nResultados salvos em: {SAIDA_DIR}")
 
 if __name__ == "__main__":
     main()

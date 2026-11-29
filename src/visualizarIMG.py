@@ -3,48 +3,72 @@ from pathlib import Path
 from PIL import Image
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 
-DATA_DIR = Path("data")
+from normalizarCores import calcularEstatisticas, normalizarCores, IMAGES_DIR, REFERENCE_PATH
 
-EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
-RESULTS_DIR = Path("resultados")
+BASE_DIR = Path(__file__).resolve().parent
+
+MANIFESTS_DIR = BASE_DIR / "manifests"
+
+RESULTS_DIR = BASE_DIR / "resultados"
+
 
 def escolherImagem():
-    imagens = sorted(
-        path
-        for path in DATA_DIR.rglob("*")
-        if path.is_file() and path.suffix.lower() in EXTENSIONS
-    )
+    manifesto_path = RESULTS_DIR / "manifesto.csv"
 
-    if not imagens:
-        print("Nenhuma imagem encontrada na pasta data.")
-        return None
+    if not manifesto_path.exists():
+        raise FileNotFoundError(
+            f"Manifesto não encontrado: {manifesto_path}"
+        )
+
+    manifesto = pd.read_csv(manifesto_path)
+
+    treino = manifesto[manifesto["split"] == "train"]
+    validacao = manifesto[manifesto["split"] == "validation"]
+
+    classes = sorted(treino["label"].unique())
 
     print("=== Visualizador de imagens ===\n")
-    print("Imagens disponíveis:")
+    print("Classes disponíveis:")
 
-    for indice, caminho in enumerate(imagens, start=1):
-        print(f"{indice}. {caminho.relative_to(DATA_DIR)}")
+    for indice, classe in enumerate(classes, start=1):
+        print(f"{indice}. {classe}")
 
     while True:
-        escolha = input("\nEscolha uma imagem pelo número: ")
+        escolha = input("\nEscolha uma classe pelo número: ")
 
         try:
             indice = int(escolha)
 
-            if 1 <= indice <= len(imagens):
-                return imagens[indice - 1]
+            if 1 <= indice <= len(classes):
+                break
 
             print("Número fora da lista. Tente novamente.")
 
         except ValueError:
             print("Digite um número. Tente novamente.")
 
+    # Sorteia uma imagem de treino da classe escolhida
+    imagensClasse = treino[
+        treino["label"] == classes[indice - 1]
+    ]
+
+    linha = imagensClasse.sample(1).iloc[0]
+
+    # O caminho do manifesto já começa com "imagens/"
+    image_path = BASE_DIR / linha["caminho"]
+
+    if not image_path.exists():
+        raise FileNotFoundError(
+            f"Imagem não encontrada: {image_path}"
+        )
+
+    return image_path
+
+
 def main():
     image_path = escolherImagem()
-
-    if image_path is None:
-        return
 
     print(f"\nImagem selecionada: {image_path}")
     print("\nO que deseja visualizar?")
@@ -59,19 +83,18 @@ def main():
 
         print("Opção inválida. Digite 1 ou 2.")
 
-    if opcao == "1":
-        caminhoVisualizado = image_path
-    else:
-        caminhoVisualizado = (
-            RESULTS_DIR / f"normalizada_{image_path.stem}.png"
-        )
-
-    if not caminhoVisualizado.exists():
-        print(f"Imagem não encontrada: {caminhoVisualizado}")
+    if not image_path.exists():
+        print(f"Imagem não encontrada: {image_path}")
         return
 
-    with Image.open(caminhoVisualizado) as image:
+    with Image.open(image_path) as image:
         original = image.convert("RGB")
+
+        if opcao == "2":
+            with Image.open(REFERENCE_PATH) as referencia:
+                mediaRef, desvioRef = calcularEstatisticas(referencia.convert("RGB"))
+
+            original = normalizarCores(original, mediaRef, desvioRef)
 
         red, green, blue = original.split()
 

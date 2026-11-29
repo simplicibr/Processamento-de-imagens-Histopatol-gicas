@@ -1,13 +1,15 @@
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 from PIL import Image
 
-DATA_DIR = Path("data")
+IMAGES_DIR = Path("imagens")
+MANIFESTS_DIR = Path("manifests")
 RESULTS_DIR = Path("resultados")
-REFERENCE_PATH = DATA_DIR/"paciente1.png"
 
-EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+# a referência precisa ser uma imagem do conjunto de treino (train.csv)
+REFERENCE_PATH = IMAGES_DIR / "NCT-CRC-HE-100K-NONORM/NORM/NORM-AAAWMSFI.tif"
 
 def calcularEstatisticas(imagem):
     pixels = np.asarray(imagem, dtype=np.float32)
@@ -29,30 +31,30 @@ def normalizarCores(imagem,mediaRef,desvioRef):
     return Image.fromarray(pixelsNormalizados)
 
 def main():
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    destinoDir = RESULTS_DIR / "normalizadas"
+    destinoDir.mkdir(parents=True, exist_ok=True)
 
     with Image.open(REFERENCE_PATH) as imagem:
         referencia = imagem.convert("RGB")
 
     mediaRef, desvioRef = calcularEstatisticas(referencia)
 
-    imagens = sorted(
-        path
-        for path in DATA_DIR.rglob("*")
-        if path.is_file()
-        and path.suffix.lower() in EXTENSIONS
-        and path.resolve() != REFERENCE_PATH.resolve()
-    )
+    treino = pd.read_csv(MANIFESTS_DIR / "train.csv")
+
+    # uma imagem de cada classe, só para inspecionar o efeito da normalização
+    exemplos = treino.groupby("label").head(1)
 
     print(f"Imagem de referência: {REFERENCE_PATH}")
-    print(f"Imagens para normalizar: {len(imagens)}")
+    print(f"Imagens para normalizar: {len(exemplos)}")
 
-    for caminho in imagens:
+    for caminho in exemplos["image_path"]:
+        caminho = IMAGES_DIR / caminho
+
         with Image.open(caminho) as imagem:
             original = imagem.convert("RGB")
             normalizada = normalizarCores(original, mediaRef, desvioRef)
 
-        destino = RESULTS_DIR/f"normalizada_{caminho.stem}.png"
+        destino = destinoDir/f"normalizada_{caminho.stem}.png"
         normalizada.save(destino)
 
         print(f"Salva: {destino}")
