@@ -65,6 +65,7 @@ def main():
 
     executar("1. Inspeção das imagens", [python, "inspecionarIMG.py"])
     executar("2. Análise de dimensões e classes", [python, "analisarDimensoes.py"])
+    executar("2b. Análise inicial (distribuição, exemplos, cor e foco)", [python, "analiseInicial.py"])
     executar("3. Exemplos de normalização de cor", [python, "normalizarCores.py"])
 
     for pasta, argumentos in CONFIGURACOES.items():
