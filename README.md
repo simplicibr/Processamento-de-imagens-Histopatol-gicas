@@ -36,6 +36,7 @@ imagens/NCT-CRC-HE-100K-NONORM/NORM/NORM-AAAWMSFI.tif
 - Node.js 18 ou superior, para executar o avaliador local.
 - Ambiente local com pelo menos 4 núcleos de CPU, 8 GiB de RAM e 3 GiB de espaço livre.
 - Adicionar as imagens na pasta imagens do formato imagens\NCT-CRC-HE-100K-NONORM/todas as pastas de imagem
+- Adicionar a pasta resultados
 
 ### Bibliotecas Python
 
